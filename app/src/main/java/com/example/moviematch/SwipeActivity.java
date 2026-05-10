@@ -31,6 +31,7 @@ public class SwipeActivity extends AppCompatActivity implements CardStackListene
 
     // Переменная для хранения ID текущего пользователя
     private String currentUserId;
+    private String currentRoomId;
 
     @Override
     protected void onCreate(Bundle savedInstanceState) {
@@ -40,6 +41,9 @@ public class SwipeActivity extends AppCompatActivity implements CardStackListene
         // Достаем ID пользователя из памяти
         SharedPreferences prefs = getSharedPreferences("MovieMatchPrefs", Context.MODE_PRIVATE);
         currentUserId = prefs.getString("user_id", null);
+
+        // Пытаемся получить ID комнаты (если мы зашли из Лобби)
+        currentRoomId = getIntent().getStringExtra("ROOM_ID");
 
         cardStackView = findViewById(R.id.card_stack);
         manager = new CardStackLayoutManager(this, this);
@@ -97,6 +101,30 @@ public class SwipeActivity extends AppCompatActivity implements CardStackListene
             }
         });
     }
+    // --- МЕТОД СОХРАНЕНИЯ СВАЙПА В КОМНАТУ ---
+    private void saveSwipeToRoom(String movieId, boolean isLiked) {
+        if (currentUserId == null || currentRoomId == null) return;
+
+        SupabaseApi api = SupabaseClient.getClient().create(SupabaseApi.class);
+        RoomSwipe roomSwipe = new RoomSwipe(currentRoomId, currentUserId, movieId, isLiked);
+
+        api.addRoomSwipe(roomSwipe).enqueue(new Callback<Void>() {
+            @Override
+            public void onResponse(Call<Void> call, Response<Void> response) {
+                if (response.isSuccessful()) {
+                    Log.d("MovieMatch", "Групповой свайп сохранен: isLiked=" + isLiked);
+                } else {
+                    Log.e("MovieMatch", "Ошибка группового свайпа: " + response.code());
+                }
+            }
+
+            @Override
+            public void onFailure(Call<Void> call, Throwable t) {
+                Log.e("MovieMatch", "Ошибка сети (групповой свайп): " + t.getMessage());
+            }
+        });
+    }
+
 
     private void setupButtons() {
         // Кнопка Совпадения (справа от кнопки лайка)
@@ -104,6 +132,9 @@ public class SwipeActivity extends AppCompatActivity implements CardStackListene
         if (btnMatches != null) {
             btnMatches.setOnClickListener(v -> {
                 Intent intent = new Intent(SwipeActivity.this, MatchesActivity.class);
+                if (currentRoomId != null) {
+                    intent.putExtra("ROOM_ID", currentRoomId);
+                }
                 startActivity(intent);
             });
         }
@@ -191,15 +222,24 @@ public class SwipeActivity extends AppCompatActivity implements CardStackListene
         int position = manager.getTopPosition() - 1;
         MovieCard swipedMovie = adapter.getMovies().get(position);
 
-        if (direction == Direction.Right) {
-            Log.d("SwipeActivity", "Лайк: " + swipedMovie.getTitle());
-            // Свайп вправо -> В планах
-            saveSwipeToDatabase(swipedMovie.getId(), "PLANNED");
+        boolean isLiked = (direction == Direction.Right);
 
-        } else if (direction == Direction.Left) {
-            Log.d("SwipeActivity", "Дизлайк: " + swipedMovie.getTitle());
-            // Свайп влево -> Дизлайк (или посмотрел и не понравилось)
-            saveSwipeToDatabase(swipedMovie.getId(), "DROPPED");
+        if (currentRoomId != null) {
+            // МЫ В РЕЖИМЕ КОМНАТЫ
+            // 1. Записываем в историю комнаты [cite: 149]
+            saveSwipeToRoom(swipedMovie.getId(), isLiked);
+
+            // 2. Если это лайк, добавляем также в личную библиотеку [cite: 150, 151]
+            if (isLiked) {
+                saveSwipeToDatabase(swipedMovie.getId(), "PLANNED");
+            }
+        } else {
+            // МЫ В ОДИНОЧНОМ РЕЖИМЕ (старая логика)
+            if (isLiked) {
+                saveSwipeToDatabase(swipedMovie.getId(), "PLANNED");
+            } else {
+                saveSwipeToDatabase(swipedMovie.getId(), "DROPPED");
+            }
         }
 
         if (manager.getTopPosition() == adapter.getItemCount()) {
